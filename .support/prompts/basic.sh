@@ -1,10 +1,10 @@
 # Define standard colors
 export color_user=1
-export color_directory=12
-export color_sep=8
+export color_directory=4
+export color_sep=7
 
 # Define git colors
-export color_action=15
+export color_action=7
 export color_repo=6
 export color_branch=3
 

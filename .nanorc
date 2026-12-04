@@ -28,8 +28,8 @@ set noconvert
 set tabsize 4
 
 # Set colors
-set keycolor orange
-set scrollercolor latte
+set keycolor yellow
+set scrollercolor cyan
 set selectedcolor white,blue
 
 # Enable standard syntax highlighting

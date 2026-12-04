@@ -31,7 +31,7 @@ zstyle ':completion:*' menu select
 bindkey '\e[Z' reverse-menu-complete # Shift tab
 
 # Match completion colors to LS colors
-zstyle ':completion:*' list-colors ${(s.:.)LS_COLORS} $(echo "ma=38;5;0;48;5;$color_machine;1")
+zstyle ':completion:*' list-colors ${(s.:.)LS_COLORS} $(echo "ma=30;4${color_machine};1")
 
 # Source completions
 for f in $HOME/.support/completion_scripts/*.sh

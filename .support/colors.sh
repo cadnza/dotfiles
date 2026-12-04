@@ -7,7 +7,7 @@ colors
 # Configure universal machine colors (don't reference these directly; use $color_machine instead)
 export color_macos=7
 export color_linux=2
-export color_windows=9
+export color_windows=1
 export color_other=5
 
 # Configure BSD colors

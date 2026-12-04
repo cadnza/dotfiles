@@ -5,7 +5,7 @@
 ### A beautiful prompt
 
 -   Colorblind-safe colors for user, machine, and directory
--   Most colors within the first 15 Xterm colors for per-emulator customization
+-   All colors within the basic 8 ANSI colors, so they work on any terminal and follow per-emulator customization
 -   Machine color that changes by OS
 -   Exit code indicator that changes by status
 -   Prompt color definitions in `.support/prompts/basic.sh`, and machine colors in `.support/colors.sh`

@@ -51,6 +51,12 @@ clear_dir() {
 # Clear caches
 offer "Clear caches?" && clear_dir "$HOME/Library/Caches" caches
 
+# Empty root user's Trash
+dir_root_trash=/var/root/.Trash
+[ -d "$dir_root_trash" ] && [ -n "$(ls -A "$dir_root_trash" 2>/dev/null)" ] && {
+    offer "Empty root user's Trash ($(du -sh "$dir_root_trash" 2>/dev/null | cut -f1))?" && clear_dir "$dir_root_trash" "root user's Trash"
+}
+
 # Clear system logs
 offer "Clear system logs?" && clear_dir /var/log "system logs"
 

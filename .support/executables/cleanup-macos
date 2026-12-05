@@ -2,6 +2,18 @@
 
 set -e
 
+# Parse options
+auto_yes=0
+while getopts ":y" opt; do
+    case $opt in
+    y) auto_yes=1 ;;
+    *)
+        echo "Usage: $(basename "$0") [-y]" >&2
+        exit 1
+        ;;
+    esac
+done
+
 # Ensure interactive shell
 [ -t 0 ] || {
     echo "$(basename "$0") requires an interactive shell" >&2
@@ -22,8 +34,9 @@ set -e
 
 # Define offer function
 offer() {
+    [ $auto_yes = 1 ] && return 0
     until false; do
-        read -r -p "$1 (y/n) " answer
+        read -r -p "$1 (y/n) " answer || exit 1
         printf '\033[0F\033[0K'
         [ "$answer" = y ] && return 0
         [ "$answer" = n ] && return 1
@@ -48,8 +61,36 @@ clear_dir() {
     fi
 }
 
+# Define function to run a command as the invoking (non-root) user and report the result
+as_user() {
+    desc="$1"
+    shift
+    if sudo -H -u "$SUDO_USER" "$@"; then
+        report "$desc"
+    else
+        report "Failed: $desc" 1
+    fi
+}
+
+# Define function to get available space on the root volume in KiB
+avail_kb() {
+    df -k / | awk 'NR == 2 { print $4 }'
+}
+
+# Record available space before cleanup
+kb_before="$(avail_kb)"
+
 # Clear caches
 offer "Clear caches?" && clear_dir "$HOME/Library/Caches" caches
+
+# Clear user logs
+offer "Clear user logs?" && clear_dir "$HOME/Library/Logs" "user logs"
+
+# Empty user's Trash
+dir_user_trash="$HOME/.Trash"
+[ -d "$dir_user_trash" ] && [ -n "$(ls -A "$dir_user_trash" 2>/dev/null)" ] && {
+    offer "Empty user's Trash ($(du -sh "$dir_user_trash" 2>/dev/null | cut -f1))?" && clear_dir "$dir_user_trash" "user's Trash"
+}
 
 # Empty root user's Trash
 dir_root_trash=/var/root/.Trash
@@ -62,60 +103,71 @@ offer "Clear system logs?" && clear_dir /var/log "system logs"
 
 # Clear iMessage attachments
 offer "Clear local iMessage attachments and cache? (Will close the Messages app)" && {
-    osascript -e 'tell application "Messages" to quit'
-    rm -rf "$HOME/Library/Messages/Attachments"
-    rm -rf "$HOME/Library/Messages/Caches"
-    report "Cleared local iMessage attachments and cache"
+    osascript -e 'tell application "Messages" to quit' || report "Could not quit Messages" 1
+    for d in "$HOME/Library/Messages/Attachments" "$HOME/Library/Messages/Caches"; do
+        [ -d "$d" ] && clear_dir "$d" "iMessage data"
+    done
 }
 
 # Prune Docker images
-if [ -S "$HOME/.docker/run/docker.sock" ]; then
-    offer "Prune Docker?" && {
-        docker system prune -af
-        docker volume prune -af
-        report "Pruned docker system"
+if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+    offer "Prune Docker? (Includes named volumes)" && {
+        if docker system prune -af && docker volume prune -af; then
+            report "Pruned docker system"
+        else
+            report "Could not fully prune docker system" 1
+        fi
     }
 else
     report "Docker daemon is not running; can't offer to prune Docker" 1
 fi
 
-# Clean up Xcode build data and unavailable simulators
-[ -n "${SUDO_USER+x}" ] && command -v xcrun >/dev/null && offer "Clear Xcode DerivedData and delete unavailable simulators?" && {
+# Clean up Xcode build data, device support files, and simulators
+[ -n "${SUDO_USER+x}" ] && command -v xcrun >/dev/null && offer "Clear Xcode DerivedData and device support files, and delete unavailable simulators and unused runtimes?" && {
     dir_dd="$HOME/Library/Developer/Xcode/DerivedData"
     [ -d "$dir_dd" ] && clear_dir "$dir_dd" "Xcode DerivedData"
-    if sudo -u "$SUDO_USER" xcrun simctl delete unavailable; then
-        report "Deleted unavailable simulators"
-    else
-        report "Could not delete unavailable simulators" 1
-    fi
+    for d in "$HOME/Library/Developer/Xcode/"*"DeviceSupport"; do
+        [ -d "$d" ] && clear_dir "$d" "Xcode device support files"
+    done
+    as_user "Deleted unavailable simulators" xcrun simctl delete unavailable
+    as_user "Deleted simulator runtimes unused for 90 days" xcrun simctl runtime delete --notUsedSinceDays 90
 }
 
 # Clean up uv cache
 [ -n "${SUDO_USER+x}" ] && command -v uv >/dev/null && offer "Clean uv cache?" && {
-    if sudo -u "$SUDO_USER" uv cache clean; then
-        report "Cleaned uv cache"
-    else
-        report "Could not clean uv cache" 1
-    fi
+    as_user "Cleaned uv cache" uv cache clean
+}
+
+# Clean up npm cache
+[ -n "${SUDO_USER+x}" ] && command -v npm >/dev/null && offer "Clean npm cache?" && {
+    as_user "Cleaned npm cache" npm cache clean --force
+}
+
+# Clean up pip cache
+[ -n "${SUDO_USER+x}" ] && command -v pip3 >/dev/null && offer "Clean pip cache?" && {
+    as_user "Cleaned pip cache" pip3 cache purge
+}
+
+# Clean up Go build cache
+[ -n "${SUDO_USER+x}" ] && command -v go >/dev/null && offer "Clean Go build cache?" && {
+    as_user "Cleaned Go build cache" go clean -cache
+}
+
+# Clean up CocoaPods cache
+[ -n "${SUDO_USER+x}" ] && command -v pod >/dev/null && offer "Clean CocoaPods cache?" && {
+    as_user "Cleaned CocoaPods cache" pod cache clean --all
 }
 
 # Clean up homebrew
 [ -n "${SUDO_USER+x}" ] && command -v brew >/dev/null && offer "Clean up homebrew?" && {
-    if sudo -u "$SUDO_USER" brew autoremove; then
-        report "Ran brew autoremove"
-    else
-        :
-    fi
-    if sudo -u "$SUDO_USER" brew cleanup --prune all; then
-        report "Ran brew cleanup"
-    else
-        :
-    fi
+    as_user "Ran brew autoremove" brew autoremove
+    as_user "Ran brew cleanup" brew cleanup --prune all
 }
 
 # Remove Cargo build artifacts
 dir_repos="$HOME/Repos"
 [ -d "$dir_repos" ] && offer "Remove Cargo build artifacts from $dir_repos?" && {
+    n_removed=0
     while read -r c_toml; do
         d_repo="$(dirname "$c_toml")"
         d_target="$d_repo/target"
@@ -127,8 +179,12 @@ dir_repos="$HOME/Repos"
                 report "Skipping $d_target; directory is tracked by git" 1
                 ;;
             1) # ./target file is not tracked by git
-                [ -d "$d_target" ] && rm -rf "$d_target"
-                report "Removed $d_target"
+                if rm -rf "$d_target"; then
+                    report "Removed $d_target"
+                    n_removed=$((n_removed + 1))
+                else
+                    report "Could not remove $d_target" 1
+                fi
                 ;;
             *) # git error (most likely this isn't a git repo, in which case we don't want to touch anything)
                 report "Skipping $d_target; unable to determine git status" 1
@@ -136,12 +192,21 @@ dir_repos="$HOME/Repos"
             esac
         }
     done < <(find "$dir_repos" -type f -name Cargo.toml -mindepth 2 -maxdepth 2)
-    report "Removed Cargo build artifacts from $dir_repos"
+    report "Removed $n_removed Cargo build artifact directories from $dir_repos"
 }
 
-# Restart cloudkitd
+# Thin local Time Machine snapshots
+tmutil listlocalsnapshots / 2>/dev/null | grep -q com.apple && offer "Thin local Time Machine snapshots?" && {
+    if tmutil thinlocalsnapshots / 999999999999 4 >/dev/null; then
+        report "Thinned local Time Machine snapshots"
+    else
+        report "Could not thin local Time Machine snapshots" 1
+    fi
+}
+
+# Restart cloudd
 pgrep -q cloudd && offer "Kill (restart) cloudd?" && {
-    killall "cloudd" 2>/dev/null
+    killall "cloudd" 2>/dev/null || :
     report "Killed (restarted) cloudd"
 }
 
@@ -150,6 +215,15 @@ pgrep -q siriactionsd && offer "Kill (restart) Shortcuts events?" && {
     killall "siriactionsd" 2>/dev/null || :
     report "Killed (restarted) Shortcuts events"
 }
+
+# Report space freed
+kb_after="$(avail_kb)"
+kb_freed=$((kb_after - kb_before))
+if [ $kb_freed -gt 0 ]; then
+    report "Freed $(awk -v kb="$kb_freed" 'BEGIN { printf "%.1f GiB", kb / 1048576 }') (APFS may take a moment to reflect all of it)"
+else
+    report "No measurable space freed (APFS may take a moment to reflect changes)"
+fi
 
 # Exit
 exit 0

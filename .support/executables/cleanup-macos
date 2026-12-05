@@ -73,6 +73,26 @@ else
     report "Docker daemon is not running; can't offer to prune Docker" 1
 fi
 
+# Clean up Xcode build data and unavailable simulators
+[ -n "${SUDO_USER+x}" ] && command -v xcrun >/dev/null && offer "Clear Xcode DerivedData and delete unavailable simulators?" && {
+    dir_dd="$HOME/Library/Developer/Xcode/DerivedData"
+    [ -d "$dir_dd" ] && clear_dir "$dir_dd" "Xcode DerivedData"
+    if sudo -u "$SUDO_USER" xcrun simctl delete unavailable; then
+        report "Deleted unavailable simulators"
+    else
+        report "Could not delete unavailable simulators" 1
+    fi
+}
+
+# Clean up uv cache
+[ -n "${SUDO_USER+x}" ] && command -v uv >/dev/null && offer "Clean uv cache?" && {
+    if sudo -u "$SUDO_USER" uv cache clean; then
+        report "Cleaned uv cache"
+    else
+        report "Could not clean uv cache" 1
+    fi
+}
+
 # Clean up homebrew
 [ -n "${SUDO_USER+x}" ] && command -v brew >/dev/null && offer "Clean up homebrew?" && {
     if sudo -u "$SUDO_USER" brew autoremove; then

@@ -216,6 +216,34 @@ pgrep -q siriactionsd && offer "Kill (restart) Shortcuts events?" && {
     report "Killed (restarted) Shortcuts events"
 }
 
+# Report apps not opened recently, oldest first ("never" means Spotlight has no record of the app being opened)
+unused_app_days=180
+offer "Report apps not opened in the last $unused_app_days days?" && {
+    cutoff=$(($(date +%s) - unused_app_days * 86400))
+    unused_apps="$(
+        while IFS= read -r -d '' app; do
+            last="$(mdls -name kMDItemLastUsedDate -raw "$app" 2>/dev/null)" || last=""
+            if [ -z "$last" ] || [ "$last" = "(null)" ]; then
+                ts=0
+                label=never
+            else
+                ts="$(date -j -f "%Y-%m-%d %H:%M:%S %z" "$last" +%s 2>/dev/null)" || continue
+                label="$(date -j -r "$ts" +%Y-%m-%d)"
+            fi
+            [ "$ts" -lt "$cutoff" ] || continue
+            size="$(du -sh "$app" 2>/dev/null | cut -f1)" || size="?"
+            printf '%s\t%s\t%s\t%s\n' "$ts" "$label" "$size" "$app"
+        done < <(find /Applications "$HOME/Applications" -maxdepth 2 -name '*.app' -prune -print0 2>/dev/null) |
+            sort -t $'\t' -k1,1n -k4,4 | cut -f2- | column -t -s $'\t'
+    )"
+    if [ -n "$unused_apps" ]; then
+        report "Apps not opened in the last $unused_app_days days (last opened, size, path):"
+        echo "$unused_apps" >&2
+    else
+        report "No apps found that haven't been opened in the last $unused_app_days days"
+    fi
+}
+
 # Report space freed
 kb_after="$(avail_kb)"
 kb_freed=$((kb_after - kb_before))

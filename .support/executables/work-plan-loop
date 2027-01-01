@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+
+set -e
+
+# Define usage
+usage() {
+    echo "Usage: $(basename "$0") -n <rounds> [-b <max-usd-per-round>] [-p <plan>] [arguments...]" >&2
+    echo >&2
+    echo "Runs the work-plan prompt in a fresh headless Claude session per round, from the" >&2
+    echo "repository root in the current directory, until the plan has no unticked boxes," >&2
+    echo "a round makes no commits, a round leaves the tree dirty, or <rounds> is reached." >&2
+    echo "The plan is <plan>, relative to the current directory, and PLAN.md at the" >&2
+    echo "repository root if -p is not given." >&2
+    echo "Any arguments are passed to the first round as the prompt's \$ARGUMENTS, such as" >&2
+    echo "decisions to record (\"AD-01: A\"). Later rounds read them back from the plan." >&2
+    exit 1
+}
+
+# Parse options
+rounds=""
+budget=""
+plan_option=""
+while getopts ":n:b:p:" opt; do
+    case $opt in
+    n) rounds=$OPTARG ;;
+    b) budget=$OPTARG ;;
+    p) plan_option=$OPTARG ;;
+    *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+arguments="$*"
+
+# Validate options
+[[ $rounds =~ ^[1-9][0-9]*$ ]] || {
+    echo "-n must be a positive whole number of rounds" >&2
+    usage
+}
+[ -z "$budget" ] || [[ $budget =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ ]] || {
+    echo "-b must be a dollar amount, such as 25 or 12.50" >&2
+    usage
+}
+
+# Verify claude install
+command -v claude >/dev/null 2>&1 || {
+    echo "Please install \`claude\`" >&2
+    exit 1
+}
+
+# Read prompt
+prompt_file="$HOME/.support/prompts/work-plan.md"
+[ -f "$prompt_file" ] || {
+    echo "Cannot find the prompt at $prompt_file" >&2
+    exit 1
+}
+
+# Ensure a clean repository with a plan
+root=$(git rev-parse --show-toplevel 2>/dev/null) || {
+    echo "$(basename "$0") must be run inside a git repository" >&2
+    exit 1
+}
+root=$(cd "$root" && pwd -P)
+
+# Resolve the plan to a path from the repository root, where the agent works
+if [ -z "$plan_option" ]; then
+    plan="PLAN.md"
+else
+    [ -f "$plan_option" ] || {
+        echo "No plan at $plan_option" >&2
+        exit 1
+    }
+    plan_absolute="$(cd "$(dirname "$plan_option")" && pwd -P)/$(basename "$plan_option")"
+    plan=${plan_absolute#"$root"/}
+    [ "$plan" != "$plan_absolute" ] || {
+        echo "The plan must be inside the repository at $root" >&2
+        exit 1
+    }
+fi
+cd "$root"
+[ -f "$plan" ] || {
+    echo "No $plan at $root" >&2
+    exit 1
+}
+[ -z "$(git status --porcelain)" ] || {
+    echo "The working tree at $root is not clean; commit or stash first" >&2
+    exit 1
+}
+
+# Build a round's prompt: drop the front matter, name the plan, fill in $ARGUMENTS
+build_prompt() {
+    local template
+    template=$(awk '
+        NR == 1 && /^---$/ { front = 1; next }
+        front && /^---$/ { front = 0; next }
+        !front
+    ' "$prompt_file")
+    # Keep a literal & in a replacement from meaning "the matched text"
+    shopt -u patsub_replacement 2>/dev/null || true
+    # The prompt names PLAN.md; point it at the plan instead. Done before the
+    # arguments go in, so an argument that mentions PLAN.md is passed as written.
+    template=${template//PLAN.md/"$plan"}
+    printf '%s\n' "${template//\$ARGUMENTS/"$1"}"
+}
+
+# Set budget flag
+budget_flag=()
+[ -z "$budget" ] || budget_flag=(--max-budget-usd "$budget")
+
+# Make log directory outside the repository, so logs never dirty the tree
+logs=$(mktemp -d "${TMPDIR:-/tmp}/work-plan-loop.XXXXXX")
+echo "Logging each round to $logs"
+
+# Run rounds
+for ((round = 1; round <= rounds; round++)); do
+    if [ ! -f "$plan" ] || ! grep -q -- '- \[ \]' "$plan"; then
+        echo "Plan complete."
+        exit 0
+    fi
+
+    before=$(git rev-parse HEAD)
+    round_arguments=""
+    [ "$round" -gt 1 ] || round_arguments=$arguments
+    log="$logs/round-$round.md"
+
+    echo "Round $round of $rounds: started $(date '+%H:%M:%S')"
+    status=0
+    claude -p "$(build_prompt "$round_arguments")" \
+        --permission-mode auto \
+        "${budget_flag[@]}" \
+        >"$log" 2>&1 || status=$?
+    echo "Round $round of $rounds: finished $(date '+%H:%M:%S'), exit $status, log $log"
+
+    [ -z "$(git status --porcelain)" ] || {
+        echo "Round $round left the working tree dirty; stopping." >&2
+        exit 1
+    }
+    [ "$(git rev-parse HEAD)" != "$before" ] || {
+        echo "Round $round made no commits; stopping. Its log says why." >&2
+        exit 1
+    }
+    git log --oneline "$before..HEAD"
+done
+
+# Report
+if [ ! -f "$plan" ] || ! grep -q -- '- \[ \]' "$plan"; then
+    echo "Plan complete."
+else
+    echo "Stopped after $rounds rounds with unticked items left in $plan."
+fi

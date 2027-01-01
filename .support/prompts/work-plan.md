@@ -14,8 +14,10 @@ all three accurate.
 1. Read `AGENTS.md` in full. Its Definition of done, Documentation, Schema first, MCP
    tools are strictly typed, The agent decides; the server does the rest, Errors are
    concrete types, Bid Intel invariants, and Rules sections all apply to this work.
-2. Read `PLAN.md` in full: the checklist, "How to work through this file", "What a
-   change here can break", and the section for every item you might pick.
+2. Read from `PLAN.md` the checklist, "How to work through this file", "What a change
+   here can break", and the section for every item you might pick. Skip the sections
+   of ticked items unless an item you pick depends on one: their notes are history,
+   and the plan grows with every session.
 3. Run `git status` and `git log --oneline -10`. If the working tree is not clean, stop
    and tell the user what is uncommitted, rather than building on top of it or
    committing someone else's work. If the current branch is not `main`, stop and tell
@@ -44,12 +46,15 @@ next session.
   yet made_. Never make the decision yourself, and never start the item on a recommended
   option. Skip the open questions too. List everything you skipped, and why, in your
   final report.
-- Scope the session before you start. Read the code for each candidate item and
-  estimate it honestly, including tests, documentation, and the full set of checks,
-  which take real time in this workspace. Take only the items you expect to finish with
-  every check clean. Quality matters more than count: one item done properly is a good
-  session, and a large item may be the only one. Do not start an item you do not expect
-  to finish.
+- Scope the session before you start. Estimate each candidate item honestly from its
+  section and a quick search for the functions and types it names, rather than a full
+  read of the code, which waits until you take the item. Include tests, documentation,
+  and the full set of checks, which take real time in this workspace. Take only the
+  items you expect to finish with every check clean. Quality matters more than count:
+  a large item may be the only one, and you must not start an item you do not expect
+  to finish. But each session starts cold and pays again to read `AGENTS.md` and
+  `PLAN.md`, so when several small or related items fit, take them together rather
+  than stopping after one.
 
 ## Doing an item
 
@@ -71,8 +76,9 @@ For each item:
    affected, but the list is a starting point, not a limit.
 6. Run every check from `AGENTS.md`'s Definition of done that applies to the change.
    For anything under `workspace/`, that is at least checks 1 to 6 and 10. Add check 7
-   if `eval/` changed, and check 9 if a generator or its output changed. Fix the cause
-   of any failure. Never make a check pass by weakening it, unless the item itself says
+   if `eval/` changed, and check 9 if a generator or its output changed. Send each
+   check's output to a file and read only its summary and any failures, not the whole
+   log. Fix the cause of any failure. Never make a check pass by weakening it, unless the item itself says
    to change that check.
 7. Do not run model evals (`eval/bid-intel/run.py`): they are billed, and the user runs
    them. If the item says to rerun eval tasks, add them to "Eval reruns pending" in
@@ -120,10 +126,10 @@ If an item turns out much larger than its section suggests, split it into sub-it
 
 ## When you finish
 
-Report to the user:
+Report to the user briefly, in a line or two per point: the commits and your notes in
+`PLAN.md` hold the detail, so do not repeat them.
 
-- each item completed, with its commit hashes;
-- for each item, the checks you ran, and confirmation that each came back clean;
+- each item completed, with its commit hashes, and the checks run for it, all clean;
 - decisions you recorded from the arguments;
 - items skipped because they need a decision, with the options, and open questions
   still unanswered;

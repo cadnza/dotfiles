@@ -10,7 +10,7 @@ __git_files() {
 
 # Source chosen prompt, defaulting to basic
 prompt_file="$HOME/.prompt"
-prompts_dir="$HOME/.support/prompts"
+prompts_dir="$HOME/.support/shell-prompts"
 basic_prompt="$prompts_dir/basic.sh"
 if [ -f "$prompt_file" ]; then
     theme_name=$(head -n 1 "$prompt_file")

@@ -36,7 +36,7 @@
 
 -   `.support/banners.sh`: shows detached tmux and screen sessions on startup
 -   `.support/executables/cleanup-macos`: interactive macOS cleanup (caches, logs, Docker, Homebrew, Cargo artifacts)
--   `.support/executables/work-plan-loop`: works through a repository's `PLAN.md` (or `-p <plan>`) in fresh headless Claude sessions, one round per session, until the plan is done or a round makes no progress (`-n <rounds>` required, `-b <max-usd-per-round>` optional); each round's prompt is read from `.support/prompts/work-plan.md`
+-   `.support/executables/work-plan-loop`: works through a repository's `PLAN.md` (or `-p <plan>`) in fresh headless Claude sessions, one round per session, until the plan is done or a round makes no progress (`-n <rounds>` required, `-b <max-usd-per-round>` optional), showing each round as it runs (which needs `jq`) unless `-q` is given; each round's prompt is read from `.support/prompts/work-plan.md`, and its events are logged as JSON lines
 -   `zed/`: [Zed](https://zed.dev/) settings and keymap
 
 ### Short files and easy setup

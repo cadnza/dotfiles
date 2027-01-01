@@ -4,13 +4,16 @@ set -e
 
 # Define usage
 usage() {
-    echo "Usage: $(basename "$0") -n <rounds> [-b <max-usd-per-round>] [-p <plan>] [arguments...]" >&2
+    echo "Usage: $(basename "$0") -n <rounds> [-b <max-usd-per-round>] [-p <plan>] [-q] [arguments...]" >&2
     echo >&2
     echo "Runs the work-plan prompt in a fresh headless Claude session per round, from the" >&2
     echo "repository root in the current directory, until the plan has no unticked boxes," >&2
     echo "a round makes no commits, a round leaves the tree dirty, or <rounds> is reached." >&2
     echo "The plan is <plan>, relative to the current directory, and PLAN.md at the" >&2
     echo "repository root if -p is not given." >&2
+    echo "Each round is shown as it runs: Claude's messages, its tool calls, failed tool" >&2
+    echo "calls, and what the round cost. -q shows only when each round starts and ends." >&2
+    echo "Either way, each round's events are logged as JSON lines, and its errors apart." >&2
     echo "Any arguments are passed to the first round as the prompt's \$ARGUMENTS, such as" >&2
     echo "decisions to record (\"AD-01: A\"). Later rounds read them back from the plan." >&2
     exit 1
@@ -20,11 +23,13 @@ usage() {
 rounds=""
 budget=""
 plan_option=""
-while getopts ":n:b:p:" opt; do
+quiet=0
+while getopts ":n:b:p:q" opt; do
     case $opt in
     n) rounds=$OPTARG ;;
     b) budget=$OPTARG ;;
     p) plan_option=$OPTARG ;;
+    q) quiet=1 ;;
     *) usage ;;
     esac
 done
@@ -44,6 +49,12 @@ arguments="$*"
 # Verify claude install
 command -v claude >/dev/null 2>&1 || {
     echo "Please install \`claude\`" >&2
+    exit 1
+}
+
+# Verify jq install, which shows a round as it runs
+[ $quiet = 1 ] || command -v jq >/dev/null 2>&1 || {
+    echo "Please install \`jq\`, or pass -q to run without following each round" >&2
     exit 1
 }
 
@@ -102,12 +113,46 @@ build_prompt() {
     printf '%s\n' "${template//\$ARGUMENTS/"$1"}"
 }
 
+# Render Claude's event stream as readable lines. A line that is not JSON is shown as
+# it is, so that nothing Claude prints can stop the rendering partway through a round.
+render=$(
+    cat <<'JQ'
+(. as $line | try fromjson catch {type: "unparsed", text: $line})
+| if .type == "assistant" then
+    .message.content[]?
+    | if .type == "text" then "\n" + .text + "\n"
+      elif .type == "tool_use" then
+        "  → " + .name
+        + ((.input.description // .input.command // .input.file_path
+            // .input.pattern // .input.prompt // "")
+           | tostring | split("\n")[0] | .[0:120]
+           | if . == "" then "" else " " + . end)
+        + "\n"
+      else empty end
+  elif .type == "user" then
+    .message.content[]?
+    | select(type == "object" and .type == "tool_result" and .is_error == true)
+    | "  ✗ "
+      + ((.content
+          | if type == "string" then . else ([.[]? | .text? // empty] | join(" ")) end)
+         | split("\n")[0] | .[0:120])
+      + "\n"
+  elif .type == "result" then
+    "\n[" + (.subtype // "done") + ", "
+    + ((.num_turns // "?") | tostring) + " turns, $"
+    + ((.total_cost_usd // "?") | tostring) + "]\n"
+  elif .type == "unparsed" then .text + "\n"
+  else empty end
+JQ
+)
+
 # Set budget flag
 budget_flag=()
 [ -z "$budget" ] || budget_flag=(--max-budget-usd "$budget")
 
 # Make log directory outside the repository, so logs never dirty the tree
-logs=$(mktemp -d "${TMPDIR:-/tmp}/work-plan-loop.XXXXXX")
+: "${TMPDIR:=/tmp}"
+logs=$(mktemp -d "${TMPDIR%/}/work-plan-loop.XXXXXX")
 echo "Logging each round to $logs"
 
 # Run rounds
@@ -120,15 +165,30 @@ for ((round = 1; round <= rounds; round++)); do
     before=$(git rev-parse HEAD)
     round_arguments=""
     [ "$round" -gt 1 ] || round_arguments=$arguments
-    log="$logs/round-$round.md"
+    log="$logs/round-$round.jsonl"
+    errors="$logs/round-$round.stderr"
+    command=(
+        claude -p "$(build_prompt "$round_arguments")"
+        --permission-mode auto
+        --output-format stream-json --verbose
+        "${budget_flag[@]}"
+    )
 
     echo "Round $round of $rounds: started $(date '+%H:%M:%S')"
     status=0
-    claude -p "$(build_prompt "$round_arguments")" \
-        --permission-mode auto \
-        "${budget_flag[@]}" \
-        >"$log" 2>&1 || status=$?
+    if [ $quiet = 1 ]; then
+        "${command[@]}" >"$log" 2>"$errors" || status=$?
+    else
+        # Claude's status, not the last command's, is the round's
+        set +e
+        "${command[@]}" 2> >(tee "$errors" >&2) | tee "$log" | jq --unbuffered -Rrj "$render"
+        statuses=("${PIPESTATUS[@]}")
+        set -e
+        status=${statuses[0]}
+        [ "${statuses[2]}" = 0 ] || echo "Could not show round $round as it ran; its log is complete" >&2
+    fi
     echo "Round $round of $rounds: finished $(date '+%H:%M:%S'), exit $status, log $log"
+    [ ! -s "$errors" ] || echo "Round $round wrote errors to $errors" >&2
 
     [ -z "$(git status --porcelain)" ] || {
         echo "Round $round left the working tree dirty; stopping." >&2

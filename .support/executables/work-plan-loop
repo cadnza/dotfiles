@@ -113,6 +113,40 @@ build_prompt() {
     printf '%s\n' "${template//\$ARGUMENTS/"$1"}"
 }
 
+# Set up styles: bold and the basic 8 colors only, which every terminal that takes ANSI
+# codes shows alike. Off where a stream is not a terminal, NO_COLOR is set, or TERM is
+# dumb, so that output piped to a file stays plain. Each stream is decided on its own.
+styled() {
+    [ -t "$1" ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]
+}
+if styled 1; then
+    bold=$'\033[1m' red=$'\033[31m' green=$'\033[32m' yellow=$'\033[33m' cyan=$'\033[36m'
+    reset=$'\033[0m' git_color=always
+else
+    bold="" red="" green="" yellow="" cyan="" reset="" git_color=never
+fi
+if styled 2; then
+    error_red=$'\033[31m' error_reset=$'\033[0m'
+else
+    error_red="" error_reset=""
+fi
+
+# Use Unicode markers only where the locale says the terminal takes UTF-8
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+*[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) rule="──" arrow="→" cross="✗" dot="·" ;;
+*) rule="--" arrow="->" cross="x" dot="-" ;;
+esac
+
+# Print a line in a style to stdout, or an error to stderr
+say() {
+    if [ -n "$1" ]; then
+        printf '%s%s%s\n' "$1" "$2" "$reset"
+    else
+        printf '%s\n' "$2"
+    fi
+}
+fail() { printf '%s%s%s\n' "$error_red" "$1" "$error_reset" >&2; }
+
 # Render Claude's event stream as readable lines. A line that is not JSON is shown as
 # it is, so that nothing Claude prints can stop the rendering partway through a round.
 render=$(
@@ -122,29 +156,43 @@ render=$(
     .message.content[]?
     | if .type == "text" then "\n" + .text + "\n"
       elif .type == "tool_use" then
-        "  → " + .name
+        "  " + $cyan + $arrow + $reset + " " + $bold + .name + $reset
         + ((.input.description // .input.command // .input.file_path
             // .input.pattern // .input.prompt // "")
            | tostring | split("\n")[0] | .[0:120]
-           | if . == "" then "" else " " + . end)
+           | if . == "" then "" else "  " + . end)
         + "\n"
       else empty end
   elif .type == "user" then
     .message.content[]?
     | select(type == "object" and .type == "tool_result" and .is_error == true)
-    | "  ✗ "
+    | "  " + $red + $cross + " "
       + ((.content
           | if type == "string" then . else ([.[]? | .text? // empty] | join(" ")) end)
          | split("\n")[0] | .[0:120])
-      + "\n"
+      + $reset + "\n"
   elif .type == "result" then
-    "\n[" + (.subtype // "done") + ", "
-    + ((.num_turns // "?") | tostring) + " turns, $"
-    + ((.total_cost_usd // "?") | tostring) + "]\n"
-  elif .type == "unparsed" then .text + "\n"
+    (if .subtype == "success" then $green else $red end) as $tone
+    | "\n" + $tone + $bold + (.subtype // "done") + $reset + $tone
+      + " " + $dot + " " + ((.num_turns // "?") | tostring) + " turns "
+      + $dot + " $" + ((.total_cost_usd // "?") | tostring) + $reset + "\n"
+  elif .type == "unparsed" then $yellow + .text + $reset + "\n"
   else empty end
 JQ
 )
+render_styles=(
+    --arg bold "$bold" --arg red "$red" --arg green "$green" --arg yellow "$yellow"
+    --arg cyan "$cyan" --arg reset "$reset" --arg arrow "$arrow" --arg cross "$cross"
+    --arg dot "$dot"
+)
+
+# Show Claude's own errors as they arrive, in the error style
+show_errors() {
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        fail "$line"
+    done
+}
 
 # Set budget flag
 budget_flag=()
@@ -153,12 +201,12 @@ budget_flag=()
 # Make log directory outside the repository, so logs never dirty the tree
 : "${TMPDIR:=/tmp}"
 logs=$(mktemp -d "${TMPDIR%/}/work-plan-loop.XXXXXX")
-echo "Logging each round to $logs"
+say "" "Logging each round to $logs"
 
 # Run rounds
 for ((round = 1; round <= rounds; round++)); do
     if [ ! -f "$plan" ] || ! grep -q -- '- \[ \]' "$plan"; then
-        echo "Plan complete."
+        say "$green$bold" "Plan complete."
         exit 0
     fi
 
@@ -174,36 +222,44 @@ for ((round = 1; round <= rounds; round++)); do
         "${budget_flag[@]}"
     )
 
-    echo "Round $round of $rounds: started $(date '+%H:%M:%S')"
+    echo
+    say "$bold" "$rule Round $round of $rounds $dot started $(date '+%H:%M:%S') $rule"
     status=0
     if [ $quiet = 1 ]; then
         "${command[@]}" >"$log" 2>"$errors" || status=$?
     else
         # Claude's status, not the last command's, is the round's
         set +e
-        "${command[@]}" 2> >(tee "$errors" >&2) | tee "$log" | jq --unbuffered -Rrj "$render"
+        "${command[@]}" 2> >(tee "$errors" | show_errors) |
+            tee "$log" |
+            jq --unbuffered -Rrj "${render_styles[@]}" "$render"
         statuses=("${PIPESTATUS[@]}")
         set -e
         status=${statuses[0]}
-        [ "${statuses[2]}" = 0 ] || echo "Could not show round $round as it ran; its log is complete" >&2
+        [ "${statuses[2]}" = 0 ] || fail "Could not show round $round as it ran; its log is complete"
     fi
-    echo "Round $round of $rounds: finished $(date '+%H:%M:%S'), exit $status, log $log"
-    [ ! -s "$errors" ] || echo "Round $round wrote errors to $errors" >&2
+
+    tone=$green
+    [ "$status" = 0 ] || tone=$red
+    say "$tone$bold" "$rule Round $round of $rounds $dot finished $(date '+%H:%M:%S') $dot exit $status $rule"
+    say "" "Log: $log"
+    [ ! -s "$errors" ] || fail "Round $round wrote errors to $errors"
 
     [ -z "$(git status --porcelain)" ] || {
-        echo "Round $round left the working tree dirty; stopping." >&2
+        fail "Round $round left the working tree dirty; stopping."
         exit 1
     }
     [ "$(git rev-parse HEAD)" != "$before" ] || {
-        echo "Round $round made no commits; stopping. Its log says why." >&2
+        fail "Round $round made no commits; stopping. Its log says why."
         exit 1
     }
-    git log --oneline "$before..HEAD"
+    git log --oneline --color="$git_color" "$before..HEAD"
 done
 
 # Report
+echo
 if [ ! -f "$plan" ] || ! grep -q -- '- \[ \]' "$plan"; then
-    echo "Plan complete."
+    say "$green$bold" "Plan complete."
 else
-    echo "Stopped after $rounds rounds with unticked items left in $plan."
+    say "$yellow$bold" "Stopped after $rounds rounds with unticked items left in $plan."
 fi
